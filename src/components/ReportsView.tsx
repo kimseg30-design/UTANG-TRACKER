@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Download, Mail, Search, X } from 'lucide-react';
 import { apiRequest, formatCurrency, formatShortDate, todayIsoDate } from '../lib/api.ts';
-import type { ReportsPayload } from '../types/ledger.ts';
+import type { ReportsPayload, UserRole } from '../types/ledger.ts';
 
 interface ReportsViewProps {
   token: string;
+  userRole: UserRole;
 }
 
 type ReportSection = 'all' | 'customer_balances' | 'fully_paid' | 'partial';
 
-export function ReportsView({ token }: ReportsViewProps) {
+export function ReportsView({ token, userRole }: ReportsViewProps) {
+  const canEmail = userRole === 'admin' || userRole === 'collector';
   const [section, setSection] = useState<ReportSection>('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -17,6 +19,15 @@ export function ReportsView({ token }: ReportsViewProps) {
   const [data, setData] = useState<ReportsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
+  const [emailTo, setEmailTo] = useState('');
+  const [emailSection, setEmailSection] = useState<ReportSection>('all');
+  const [emailSubject, setEmailSubject] = useState('ClaroAR Credit & Receivable Report');
+  const [emailMessage, setEmailMessage] = useState('');
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [emailError, setEmailError] = useState<string | null>(null);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -98,6 +109,40 @@ export function ReportsView({ token }: ReportsViewProps) {
     }
   }
 
+  function openEmailModal() {
+    setEmailSection(section);
+    setEmailError(null);
+    setEmailModalOpen(true);
+  }
+
+  async function handleSendEmail(e: FormEvent) {
+    e.preventDefault();
+    setEmailError(null);
+    setNotice(null);
+    setSendingEmail(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; recipient: string }>('/api/reports/email', {
+        method: 'POST',
+        token,
+        body: {
+          to: emailTo,
+          section: emailSection,
+          from: fromDate || undefined,
+          toDate: toDate || undefined,
+          subject: emailSubject,
+          message: emailMessage || undefined,
+        },
+      });
+      setEmailModalOpen(false);
+      setEmailMessage('');
+      setNotice(`Report sent via email to ${res.recipient}.`);
+    } catch (err: unknown) {
+      setEmailError(err instanceof Error ? err.message : 'Failed to send report email.');
+    } finally {
+      setSendingEmail(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
       {/* Report Filter Bar */}
@@ -172,6 +217,17 @@ export function ReportsView({ token }: ReportsViewProps) {
               className="pl-9 pr-3.5 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
+
+          {canEmail && (
+            <button
+              type="button"
+              onClick={openEmailModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-slate-900 dark:bg-blue-600 text-white hover:bg-slate-800 dark:hover:bg-blue-500 transition-colors whitespace-nowrap shrink-0"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              Email Report
+            </button>
+          )}
         </div>
       </div>
 
@@ -181,6 +237,12 @@ export function ReportsView({ token }: ReportsViewProps) {
           className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-sm text-red-700 dark:text-red-300"
         >
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-emerald-50 dark:bg-emerald-950/40 text-sm text-emerald-800 dark:text-emerald-300">
+          {notice}
         </div>
       )}
 
@@ -489,6 +551,120 @@ export function ReportsView({ token }: ReportsViewProps) {
           </section>
         )}
       </div>
+
+      {/* Email Report Modal */}
+      {emailModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl max-w-md w-full p-6">
+            <div className="flex items-center justify-between pb-4 border-b border-slate-100 dark:border-slate-800">
+              <div>
+                <h2 className="font-display text-lg font-semibold text-slate-900 dark:text-white">
+                  Send Report via Gmail SMTP
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Sends an HTML summary and attached CSV file
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEmailModalOpen(false)}
+                aria-label="Close modal"
+                className="p-1 text-slate-400 hover:text-slate-700"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSendEmail} className="mt-4 space-y-4">
+              {emailError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-lg border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300 leading-relaxed"
+                >
+                  {emailError}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Recipient Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={emailTo}
+                  onChange={(e) => setEmailTo(e.target.value)}
+                  placeholder="recipient@gmail.com"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Report Section
+                </label>
+                <select
+                  value={emailSection}
+                  onChange={(e) => setEmailSection(e.target.value as ReportSection)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  <option value="all">All Reports (Balances + Fully Paid + Partial)</option>
+                  <option value="customer_balances">Customer Balances Only</option>
+                  <option value="fully_paid">Fully Paid Only</option>
+                  <option value="partial">Partial Payments Only</option>
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Subject
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={160}
+                  value={emailSubject}
+                  onChange={(e) => setEmailSubject(e.target.value)}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Message Note (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={emailMessage}
+                  onChange={(e) => setEmailMessage(e.target.value)}
+                  placeholder="Attached is this period's receivable report."
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="pt-3 flex items-center justify-end gap-3 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEmailModalOpen(false)}
+                  className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingEmail}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium rounded-lg bg-slate-900 dark:bg-blue-600 text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Mail className="w-4 h-4" />
+                  {sendingEmail ? 'Sending...' : 'Send Report'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

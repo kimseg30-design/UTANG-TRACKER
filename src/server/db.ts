@@ -10,6 +10,7 @@ import type {
   CustomerStatus,
   CustomerWithExposure,
   DashboardAnalytics,
+  DeleteDataScope,
   Payment,
   PaymentEnriched,
   PaymentMethod,
@@ -19,9 +20,11 @@ import type {
   ReportsPayload,
   RiskTier,
   StoredUser,
+  ThemeMode,
   UserRole,
   WebhookEndpoint,
   WebhookEventType,
+  WorkspaceSettings,
 } from '../types/ledger.ts';
 import { deleteCacheKeys, getCachedJson, setCachedJson } from './cache.ts';
 import { buildReportsPayload } from './reports.ts';
@@ -34,6 +37,7 @@ interface LocalStore {
   payments: Payment[];
   webhooks: WebhookEndpoint[];
   auditLogs: AuditLog[];
+  settings?: WorkspaceSettings;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -46,10 +50,15 @@ let writeQueue: Promise<void> = Promise.resolve();
 const CACHE_KEYS = {
   analytics: 'claroar:analytics',
   reportsAll: 'claroar:reports:all',
+  settings: 'claroar:settings',
 };
 
 export function invalidateAnalyticsCache(): void {
   void deleteCacheKeys([CACHE_KEYS.analytics, CACHE_KEYS.reportsAll]);
+}
+
+export function invalidateSettingsCache(): void {
+  void deleteCacheKeys([CACHE_KEYS.settings]);
 }
 
 function cleanSecretValue(raw: string | undefined): string {
@@ -170,6 +179,7 @@ async function readLocalStore(): Promise<LocalStore> {
       payments: Array.isArray(parsed.payments) ? parsed.payments : [],
       webhooks: Array.isArray(parsed.webhooks) ? parsed.webhooks : [],
       auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+      settings: parsed.settings,
     };
   } catch {
     return {
@@ -1213,3 +1223,145 @@ export async function getReportsData(filter: { from?: string; to?: string } = {}
   }
   return payload;
 }
+
+const DEFAULT_WORKSPACE_SETTINGS: WorkspaceSettings = {
+  brandName: 'ClaroAR',
+  theme: 'light',
+  updatedAt: new Date(0).toISOString(),
+};
+
+function isMissingTableError(message: string): boolean {
+  return (
+    message.includes('Could not find the table') ||
+    message.includes('does not exist') ||
+    message.includes('workspace_settings')
+  );
+}
+
+export async function getWorkspaceSettings(): Promise<WorkspaceSettings> {
+  const cached = await getCachedJson<WorkspaceSettings>(CACHE_KEYS.settings);
+  if (cached && cached.brandName) {
+    return cached;
+  }
+
+  let resolved: WorkspaceSettings | null = null;
+  if (isSupabaseConfigured()) {
+    const sb = getSupabase();
+    const { data, error } = await sb
+      .from('workspace_settings')
+      .select('brand_name, theme, updated_at')
+      .eq('id', 'default')
+      .maybeSingle();
+
+    if (!error && data) {
+      resolved = {
+        brandName: String((data as Record<string, unknown>).brand_name || 'ClaroAR'),
+        theme: (data as Record<string, unknown>).theme === 'dark' ? 'dark' : 'light',
+        updatedAt: String((data as Record<string, unknown>).updated_at || new Date().toISOString()),
+      };
+    } else if (error && !isMissingTableError(error.message)) {
+      throw formatSupabaseError(error.message);
+    }
+  }
+
+  if (!resolved) {
+    const store = await readLocalStore();
+    resolved = store.settings ?? DEFAULT_WORKSPACE_SETTINGS;
+  }
+
+  await setCachedJson(CACHE_KEYS.settings, resolved, 120);
+  return resolved;
+}
+
+export async function updateWorkspaceSettings(patch: {
+  brandName?: string;
+  theme?: ThemeMode;
+}): Promise<WorkspaceSettings> {
+  const current = await getWorkspaceSettings();
+  const next: WorkspaceSettings = {
+    brandName:
+      patch.brandName !== undefined ? patch.brandName.trim() || 'ClaroAR' : current.brandName,
+    theme: patch.theme !== undefined ? patch.theme : current.theme,
+    updatedAt: new Date().toISOString(),
+  };
+
+  invalidateSettingsCache();
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabase();
+    const { data, error } = await sb
+      .from('workspace_settings')
+      .upsert(
+        {
+          id: 'default',
+          brand_name: next.brandName,
+          theme: next.theme,
+          updated_at: next.updatedAt,
+        },
+        { onConflict: 'id' }
+      )
+      .select('brand_name, theme, updated_at')
+      .single();
+
+    if (!error && data) {
+      const saved: WorkspaceSettings = {
+        brandName: String((data as Record<string, unknown>).brand_name || next.brandName),
+        theme: (data as Record<string, unknown>).theme === 'dark' ? 'dark' : 'light',
+        updatedAt: String((data as Record<string, unknown>).updated_at || next.updatedAt),
+      };
+      await setCachedJson(CACHE_KEYS.settings, saved, 120);
+      return saved;
+    }
+
+    if (error && !isMissingTableError(error.message)) {
+      throw formatSupabaseError(error.message);
+    }
+  }
+
+  await mutateLocalStore((store) => {
+    store.settings = next;
+  });
+  await setCachedJson(CACHE_KEYS.settings, next, 120);
+  return next;
+}
+
+export async function purgeLedgerData(scope: DeleteDataScope): Promise<{ scope: DeleteDataScope }> {
+  invalidateAnalyticsCache();
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabase();
+
+    // Delete in foreign-key-safe order: payments -> receivables -> (customers, webhooks, audit_logs)
+    const payDel = await sb.from('payments').delete().not('id', 'is', null);
+    if (payDel.error) throw formatSupabaseError(payDel.error.message);
+
+    const recDel = await sb.from('receivables').delete().not('id', 'is', null);
+    if (recDel.error) throw formatSupabaseError(recDel.error.message);
+
+    if (scope === 'all_ledger') {
+      const custDel = await sb.from('customers').delete().not('id', 'is', null);
+      if (custDel.error) throw formatSupabaseError(custDel.error.message);
+
+      const hookDel = await sb.from('webhooks').delete().not('id', 'is', null);
+      if (hookDel.error) throw formatSupabaseError(hookDel.error.message);
+
+      const logDel = await sb.from('audit_logs').delete().not('id', 'is', null);
+      if (logDel.error) throw formatSupabaseError(logDel.error.message);
+    }
+
+    return { scope };
+  }
+
+  await mutateLocalStore((store) => {
+    store.payments = [];
+    store.receivables = [];
+    if (scope === 'all_ledger') {
+      store.customers = [];
+      store.webhooks = [];
+      store.auditLogs = [];
+    }
+  });
+
+  return { scope };
+}
+

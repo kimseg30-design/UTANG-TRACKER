@@ -4,12 +4,13 @@ import { apiRequest } from '../lib/api.ts';
 import type { AuthUser } from '../types/ledger.ts';
 
 interface AuthGateProps {
+  brandName: string;
   isDark: boolean;
   onToggleTheme: () => void;
   onAuthenticated: (token: string, user: AuthUser) => void;
 }
 
-export function AuthGate({ isDark, onToggleTheme, onAuthenticated }: AuthGateProps) {
+export function AuthGate({ brandName, isDark, onToggleTheme, onAuthenticated }: AuthGateProps) {
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [needsAdminSetup, setNeedsAdminSetup] = useState(false);
   const [adminPasscodeConfigured, setAdminPasscodeConfigured] = useState(false);
@@ -79,7 +80,7 @@ export function AuthGate({ isDark, onToggleTheme, onAuthenticated }: AuthGatePro
     <div className="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 flex flex-col">
       <header className="flex items-center justify-between gap-8 px-6 lg:px-10 py-4 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <span className="font-display text-lg font-bold tracking-tight whitespace-nowrap shrink-0">
-          ClaroAR
+          {brandName}
         </span>
         <div className="flex items-center gap-4 shrink-0">
           <button
@@ -164,7 +165,7 @@ export function AuthGate({ isDark, onToggleTheme, onAuthenticated }: AuthGatePro
                   <div className="flex items-center gap-2 text-slate-900 dark:text-white">
                     <LockKeyhole className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                     <h2 className="font-display text-xl font-semibold">
-                      {needsAdminSetup ? 'Create Workspace Admin' : 'Sign in to ClaroAR'}
+                      {needsAdminSetup ? 'Create Workspace Admin' : `Sign in to ${brandName}`}
                     </h2>
                   </div>
                   <p className="text-sm text-slate-500 dark:text-slate-400">

@@ -89,6 +89,14 @@ create table if not exists public.audit_logs (
   created_at timestamptz not null default now()
 );
 
+-- 7. Workspace Settings (Header Branding & Theme)
+create table if not exists public.workspace_settings (
+  id text primary key default 'default',
+  brand_name text not null default 'ClaroAR',
+  theme text not null default 'light' check (theme in ('light', 'dark')),
+  updated_at timestamptz not null default now()
+);
+
 -- Indexes for fast ledger filtering & aging queries
 create index if not exists idx_receivables_customer_id on public.receivables(customer_id);
 create index if not exists idx_receivables_due_date on public.receivables(due_date);
@@ -104,8 +112,10 @@ alter table public.receivables enable row level security;
 alter table public.payments enable row level security;
 alter table public.webhooks enable row level security;
 alter table public.audit_logs enable row level security;
+alter table public.workspace_settings enable row level security;
 
 grant usage on schema public to service_role;
 grant all on all tables in schema public to service_role;
 grant all on all sequences in schema public to service_role;
+
 

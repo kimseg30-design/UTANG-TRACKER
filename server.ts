@@ -16,6 +16,7 @@ import {
   findUserByEmail,
   getDashboardAnalytics,
   getReportsData,
+  getWorkspaceSettings,
   hasAnyAdminUser,
   listAuditLogs,
   listCustomersWithExposure,
@@ -23,11 +24,13 @@ import {
   listReceivablesEnriched,
   listUsers,
   listWebhooks,
+  purgeLedgerData,
   recordPayment,
   toggleWebhook,
   updateCustomer,
   updateReceivableStatus,
   updateUserRoleOrStatus,
+  updateWorkspaceSettings,
 } from './src/server/db.ts';
 import {
   hashPassword,
@@ -38,6 +41,7 @@ import {
   type JwtPayload,
 } from './src/server/security.ts';
 import { incrementRateLimit } from './src/server/cache.ts';
+import { sendReportViaSmtp } from './src/server/mailer.ts';
 import type { UserRole } from './src/types/ledger.ts';
 
 interface AuthedRequest extends Request {
@@ -875,6 +879,193 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const emailReportSchema = z.object({
+    to: z.string().trim().email().max(160),
+    section: z.enum(['all', 'customer_balances', 'fully_paid', 'partial']).default('all'),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    toDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    subject: z.string().trim().min(2).max(160).default('ClaroAR Credit & Receivable Report'),
+    message: z.string().trim().max(1000).optional(),
+  });
+
+  app.post(
+    '/api/reports/email',
+    requireAuth,
+    requireRole(['admin', 'collector']),
+    async (req: AuthedRequest, res, next) => {
+      try {
+        const rateCheck = await incrementRateLimit(`claroar:ratelimit:email:${req.auth!.sub}`, 300, 10);
+        if (!rateCheck.allowed) {
+          res.status(429).json({ error: 'Email rate limit reached. Please wait a few minutes before sending another report.' });
+          return;
+        }
+
+        const parsed = emailReportSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Please enter a valid recipient email and report options.', details: parsed.error.flatten() });
+          return;
+        }
+
+        const report = await getReportsData({
+          from: parsed.data.from,
+          to: parsed.data.toDate,
+        });
+
+        const dateRangeLabel =
+          parsed.data.from || parsed.data.toDate
+            ? `${parsed.data.from ?? 'Beginning'} to ${parsed.data.toDate ?? 'Today'}`
+            : 'All Dates';
+
+        const delivery = await sendReportViaSmtp({
+          recipientEmail: parsed.data.to,
+          subject: parsed.data.subject,
+          section: parsed.data.section,
+          dateRangeLabel,
+          customMessage: parsed.data.message,
+          report,
+        });
+
+        await appendAuditLog({
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'report.emailed',
+          entityType: 'report',
+          entityId: parsed.data.section,
+          summary: `Sent ${parsed.data.section} report via SMTP to ${parsed.data.to}`,
+        });
+
+        res.json({
+          ok: true,
+          recipient: parsed.data.to,
+          messageId: delivery.messageId,
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  // 9. Workspace Settings & Admin Data Deletion
+  const updateSettingsSchema = z.object({
+    brandName: z.string().trim().min(2).max(40).optional(),
+    theme: z.enum(['light', 'dark']).optional(),
+  });
+
+  const deleteDataSchema = z.object({
+    scope: z.enum(['transactions', 'all_ledger']),
+    confirmationText: z.string().trim(),
+    password: z.string().min(1).max(128),
+  });
+
+  app.get('/api/settings', async (_req, res, next) => {
+    try {
+      const settings = await getWorkspaceSettings();
+      res.json({ settings });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.patch(
+    '/api/settings',
+    requireAuth,
+    requireRole(['admin']),
+    async (req: AuthedRequest, res, next) => {
+      try {
+        const parsed = updateSettingsSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({
+            error: 'Header name must be 2–40 characters and theme must be light or dark.',
+            details: parsed.error.flatten(),
+          });
+          return;
+        }
+        if (parsed.data.brandName === undefined && parsed.data.theme === undefined) {
+          res.status(400).json({ error: 'Provide at least one setting to update.' });
+          return;
+        }
+
+        const settings = await updateWorkspaceSettings(parsed.data);
+        await appendAuditLog({
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'settings.updated',
+          entityType: 'settings',
+          entityId: 'default',
+          summary: `Updated workspace settings (Header: "${settings.brandName}", Theme: ${settings.theme})`,
+        });
+
+        res.json({ settings });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
+  app.post(
+    '/api/admin/delete-data',
+    requireAuth,
+    requireRole(['admin']),
+    async (req: AuthedRequest, res, next) => {
+      try {
+        const rateCheck = await incrementRateLimit(
+          `claroar:ratelimit:delete-data:${req.auth!.sub}`,
+          300,
+          5
+        );
+        if (!rateCheck.allowed) {
+          res.status(429).json({ error: 'Too many deletion attempts. Please wait a few minutes.' });
+          return;
+        }
+
+        const parsed = deleteDataSchema.safeParse(req.body);
+        if (!parsed.success) {
+          res.status(400).json({ error: 'Invalid deletion confirmation payload.' });
+          return;
+        }
+
+        if (parsed.data.confirmationText !== 'DELETE') {
+          res.status(400).json({ error: 'Type DELETE in uppercase to confirm data removal.' });
+          return;
+        }
+
+        const adminUser = await findUserByEmail(req.auth!.email);
+        if (!adminUser || !adminUser.isActive) {
+          res.status(401).json({ error: 'Administrator session is no longer active.' });
+          return;
+        }
+
+        const envPasscode = process.env.ADMIN_PASSCODE?.trim();
+        const passwordValid = verifyPassword(parsed.data.password, adminUser.passwordHash);
+        const passcodeOverrideValid =
+          Boolean(envPasscode) && parsed.data.password === envPasscode;
+
+        if (!passwordValid && !passcodeOverrideValid) {
+          res.status(403).json({ error: 'Administrator password verification failed.' });
+          return;
+        }
+
+        await purgeLedgerData(parsed.data.scope);
+
+        await appendAuditLog({
+          actorEmail: req.auth!.email,
+          actorRole: req.auth!.role,
+          action: 'data.purged',
+          entityType: 'workspace',
+          entityId: parsed.data.scope,
+          summary:
+            parsed.data.scope === 'all_ledger'
+              ? 'Deleted all customers, receivables, payments, webhooks, and prior audit logs'
+              : 'Deleted all receivables and payment transactions',
+        });
+
+        res.json({ ok: true, scope: parsed.data.scope });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   // Unknown API routes return JSON 404
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
@@ -888,9 +1079,13 @@ async function startServer(): Promise<void> {
       ? 409
       : message.includes('not found') || message.includes('does not exist')
         ? 404
-        : message.includes('exceeds') || message.includes('suspended') || message.includes('cannot') || message.includes('Invalid')
-          ? 400
-          : 500;
+        : message.includes('SMTP is not configured') || message.includes('did not respond') || message.includes('Could not resolve SMTP_HOST')
+          ? 503
+          : message.includes('Gmail SMTP authentication failed')
+            ? 502
+            : message.includes('exceeds') || message.includes('suspended') || message.includes('cannot') || message.includes('Invalid')
+              ? 400
+              : 500;
     res.status(status).json({ error: message });
   });
 

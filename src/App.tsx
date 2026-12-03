@@ -13,6 +13,7 @@ import {
   Menu,
   Moon,
   Plus,
+  Settings,
   ShieldCheck,
   Sun,
   Users,
@@ -25,6 +26,7 @@ import { OverviewView } from './components/OverviewView.tsx';
 import { PaymentsView } from './components/PaymentsView.tsx';
 import { ReceivablesView } from './components/ReceivablesView.tsx';
 import { ReportsView } from './components/ReportsView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
 import { ApiError, apiRequest } from './lib/api.ts';
 import type {
   AuthUser,
@@ -32,9 +34,18 @@ import type {
   DashboardAnalytics,
   PaymentEnriched,
   ReceivableEnriched,
+  ThemeMode,
+  WorkspaceSettings,
 } from './types/ledger.ts';
 
-type WorkspaceTab = 'overview' | 'receivables' | 'customers' | 'payments' | 'reports' | 'governance';
+type WorkspaceTab =
+  | 'overview'
+  | 'receivables'
+  | 'customers'
+  | 'payments'
+  | 'reports'
+  | 'governance'
+  | 'settings';
 
 const TAB_LABELS: Record<WorkspaceTab, string> = {
   overview: 'Overview',
@@ -43,10 +54,18 @@ const TAB_LABELS: Record<WorkspaceTab, string> = {
   payments: 'Payments',
   reports: 'Reports',
   governance: 'Team & Automations',
+  settings: 'Settings',
 };
 
 export default function App() {
-  const [isDark, setIsDark] = useState(false);
+  const [brandName, setBrandName] = useState('ClaroAR');
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('claroar_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
 
@@ -62,9 +81,44 @@ export default function App() {
   const [loadingData, setLoadingData] = useState(false);
   const [dataError, setDataError] = useState<string | null>(null);
 
+  const applyTheme = useCallback((mode: ThemeMode) => {
+    setIsDark(mode === 'dark');
+    try {
+      localStorage.setItem('claroar_theme', mode);
+    } catch {
+      // Ignore storage access restriction
+    }
+  }, []);
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
+
+  useEffect(() => {
+    document.title = `${brandName} — Credit & Receivable Tracker`;
+  }, [brandName]);
+
+  useEffect(() => {
+    let active = true;
+    apiRequest<{ settings: WorkspaceSettings }>('/api/settings')
+      .then((res) => {
+        if (!active || !res.settings) return;
+        setBrandName(res.settings.brandName || 'ClaroAR');
+        try {
+          if (!localStorage.getItem('claroar_theme')) {
+            setIsDark(res.settings.theme === 'dark');
+          }
+        } catch {
+          setIsDark(res.settings.theme === 'dark');
+        }
+      })
+      .catch(() => {
+        // Keep defaults if settings fetch fails
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleSignOut = useCallback(() => {
     setToken(null);
@@ -111,8 +165,9 @@ export default function App() {
   if (!token || !user) {
     return (
       <AuthGate
+        brandName={brandName}
         isDark={isDark}
-        onToggleTheme={() => setIsDark((prev) => !prev)}
+        onToggleTheme={() => applyTheme(isDark ? 'light' : 'dark')}
         onAuthenticated={(newToken, newUser) => {
           setToken(newToken);
           setUser(newUser);
@@ -134,6 +189,7 @@ export default function App() {
   if (canWrite) {
     navItems.push({ id: 'governance', label: 'Team & Webhooks', icon: ShieldCheck });
   }
+  navItems.push({ id: 'settings', label: 'Settings', icon: Settings });
 
   function selectTab(tab: WorkspaceTab) {
     setActiveTab(tab);
@@ -145,8 +201,8 @@ export default function App() {
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white">
-            ClaroAR
+          <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white truncate block">
+            {brandName}
           </span>
         </div>
 
@@ -196,8 +252,8 @@ export default function App() {
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden bg-slate-950/50 flex">
           <aside className="w-64 bg-white dark:bg-slate-900 h-full border-r border-slate-200 dark:border-slate-800 flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <span className="font-display text-lg font-bold">ClaroAR</span>
+            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <span className="font-display text-lg font-bold truncate">{brandName}</span>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -255,7 +311,7 @@ export default function App() {
               <Menu className="w-4 h-4" />
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
-              <span className="text-slate-500 dark:text-slate-400">ClaroAR</span>
+              <span className="text-slate-500 dark:text-slate-400 truncate max-w-[180px]">{brandName}</span>
               <span className="text-slate-400">/</span>
               <h1 className="font-display font-semibold text-slate-900 dark:text-white truncate">
                 {TAB_LABELS[activeTab]}
@@ -266,7 +322,7 @@ export default function App() {
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
-              onClick={() => setIsDark((prev) => !prev)}
+              onClick={() => applyTheme(isDark ? 'light' : 'dark')}
               aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               className="inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
             >
@@ -348,10 +404,25 @@ export default function App() {
             <PaymentsView payments={payments} loading={loadingData && payments.length === 0} />
           )}
 
-          {activeTab === 'reports' && <ReportsView token={token} />}
+          {activeTab === 'reports' && <ReportsView token={token} userRole={user.role} />}
 
           {activeTab === 'governance' && canWrite && (
             <AdminView token={token} currentUser={user} />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              token={token}
+              userRole={user.role}
+              brandName={brandName}
+              isDark={isDark}
+              onChangeTheme={applyTheme}
+              onSettingsUpdated={(updated) => {
+                setBrandName(updated.brandName);
+                applyTheme(updated.theme);
+              }}
+              onDataDeleted={refreshAllData}
+            />
           )}
         </main>
       </div>

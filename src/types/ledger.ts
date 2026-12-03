@@ -169,3 +169,14 @@ export interface ReportsPayload {
   };
 }
 
+export type ThemeMode = 'light' | 'dark';
+
+export interface WorkspaceSettings {
+  brandName: string;
+  theme: ThemeMode;
+  updatedAt: string;
+}
+
+export type DeleteDataScope = 'transactions' | 'all_ledger';
+
+
