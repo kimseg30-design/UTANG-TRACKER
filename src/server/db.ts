@@ -1,6 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AgingBucketSummary,
@@ -40,7 +41,10 @@ interface LocalStore {
   settings?: WorkspaceSettings;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const DATA_DIR =
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+    ? path.join(os.tmpdir(), 'claroar-data')
+    : path.resolve(process.cwd(), '.data');
 const DATA_FILE = path.join(DATA_DIR, 'claroar-store.json');
 
 let supabaseClient: SupabaseClient | null = null;
