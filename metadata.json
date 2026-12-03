@@ -1,0 +1,6 @@
+{
+  "name": "ClaroAR — Credit & Receivable Tracker",
+  "description": "Full-stack credit risk, customer credit limit, and accounts receivable ledger with aging analytics, payment tracking, RBAC, and Supabase PostgreSQL support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
