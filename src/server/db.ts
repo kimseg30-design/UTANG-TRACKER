@@ -23,6 +23,7 @@ import type {
   WebhookEndpoint,
   WebhookEventType,
 } from '../types/ledger.ts';
+import { deleteCacheKeys, getCachedJson, setCachedJson } from './cache.ts';
 import { buildReportsPayload } from './reports.ts';
 import { validateWebhookTargetUrl } from './security.ts';
 
@@ -42,14 +43,13 @@ let supabaseClient: SupabaseClient | null = null;
 let supabaseClientSignature = '';
 let writeQueue: Promise<void> = Promise.resolve();
 
-interface AnalyticsCacheEntry {
-  expiresAt: number;
-  value: DashboardAnalytics;
-}
-let analyticsCache: AnalyticsCacheEntry | null = null;
+const CACHE_KEYS = {
+  analytics: 'claroar:analytics',
+  reportsAll: 'claroar:reports:all',
+};
 
 export function invalidateAnalyticsCache(): void {
-  analyticsCache = null;
+  void deleteCacheKeys([CACHE_KEYS.analytics, CACHE_KEYS.reportsAll]);
 }
 
 function cleanSecretValue(raw: string | undefined): string {
@@ -1091,9 +1091,9 @@ export async function dispatchWebhooksForEvent(
 }
 
 export async function getDashboardAnalytics(): Promise<DashboardAnalytics> {
-  const nowMs = Date.now();
-  if (analyticsCache && analyticsCache.expiresAt > nowMs) {
-    return analyticsCache.value;
+  const cached = await getCachedJson<DashboardAnalytics>(CACHE_KEYS.analytics);
+  if (cached) {
+    return cached;
   }
 
   const [customers, receivables, payments] = await Promise.all([
@@ -1190,19 +1190,26 @@ export async function getDashboardAnalytics(): Promise<DashboardAnalytics> {
     topRiskCustomers,
   };
 
-  analyticsCache = {
-    expiresAt: nowMs + 15_000,
-    value: result,
-  };
+  await setCachedJson(CACHE_KEYS.analytics, result, 60);
 
   return result;
 }
 
 export async function getReportsData(filter: { from?: string; to?: string } = {}): Promise<ReportsPayload> {
+  const isUnfiltered = !filter.from && !filter.to;
+  if (isUnfiltered) {
+    const cached = await getCachedJson<ReportsPayload>(CACHE_KEYS.reportsAll);
+    if (cached) return cached;
+  }
+
   const [customers, receivables, payments] = await Promise.all([
     listCustomersWithExposure(),
     listReceivablesEnriched(),
     listPaymentsEnriched(),
   ]);
-  return buildReportsPayload(customers, receivables, payments, filter);
+  const payload = buildReportsPayload(customers, receivables, payments, filter);
+  if (isUnfiltered) {
+    await setCachedJson(CACHE_KEYS.reportsAll, payload, 60);
+  }
+  return payload;
 }

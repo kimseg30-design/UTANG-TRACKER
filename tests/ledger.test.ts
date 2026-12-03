@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {
+  deleteCacheKeys,
+  getCachedJson,
+  incrementRateLimit,
+  setCachedJson,
+} from '../src/server/cache.ts';
 import { buildReportsPayload } from '../src/server/reports.ts';
 import {
   hashPassword,
@@ -220,3 +226,21 @@ test('buildReportsPayload computes Customer Balances, Fully Paid, and Partial to
   assert.equal(report.partial[0]?.amount, 6000);
   assert.equal(report.partial[0]?.balance, 4000);
 });
+
+test('cache helpers store, retrieve, invalidate, and enforce rate limits', async () => {
+  await setCachedJson('test:key', { total: 42 }, 30);
+  const hit = await getCachedJson<{ total: number }>('test:key');
+  assert.deepEqual(hit, { total: 42 });
+
+  await deleteCacheKeys(['test:key']);
+  const miss = await getCachedJson<{ total: number }>('test:key');
+  assert.equal(miss, null);
+
+  const r1 = await incrementRateLimit('test:rl:ip1', 60, 2);
+  const r2 = await incrementRateLimit('test:rl:ip1', 60, 2);
+  const r3 = await incrementRateLimit('test:rl:ip1', 60, 2);
+  assert.equal(r1.allowed, true);
+  assert.equal(r2.allowed, true);
+  assert.equal(r3.allowed, false);
+});
+

@@ -37,6 +37,7 @@ import {
   verifyPassword,
   type JwtPayload,
 } from './src/server/security.ts';
+import { incrementRateLimit } from './src/server/cache.ts';
 import type { UserRole } from './src/types/ledger.ts';
 
 interface AuthedRequest extends Request {
@@ -49,22 +50,13 @@ function validateIdParam(id: string): boolean {
   return UUID_OR_ID_RE.test(id);
 }
 
-const authAttempts = new Map<string, { count: number; resetAt: number }>();
-
-function authRateLimit(req: Request, res: Response, next: NextFunction): void {
-  const key = req.ip || req.socket.remoteAddress || 'unknown';
-  const now = Date.now();
-  const entry = authAttempts.get(key);
-  if (!entry || entry.resetAt <= now) {
-    authAttempts.set(key, { count: 1, resetAt: now + 60_000 });
-    next();
-    return;
-  }
-  if (entry.count >= 20) {
+async function authRateLimit(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const ip = req.ip || req.socket.remoteAddress || 'unknown';
+  const result = await incrementRateLimit(`claroar:ratelimit:auth:${ip}`, 60, 20);
+  if (!result.allowed) {
     res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute and try again.' });
     return;
   }
-  entry.count += 1;
   next();
 }
 
